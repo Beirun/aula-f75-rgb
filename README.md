@@ -84,5 +84,5 @@ The default is full colour. Black-and-white video such as Bad Apple looks the sa
 
 - OpenRGB lists the keyboard twice (same `hidraw3` on Linux). The scripts use the first entry.
 - Right after OpenRGB starts, its port opens before hardware detection finishes, so the scripts wait up to 30 seconds for the keyboard when they launched OpenRGB themselves, and 3 seconds when it was already running.
-- OpenRGB does not rescan USB after a hot-plug. If you plug the keyboard in after OpenRGB started, restart OpenRGB or the scripts report the keyboard as not found.
+- OpenRGB does not rescan USB after a hot-plug, so an instance that started while the keyboard was unplugged or on Bluetooth never sees it. On Linux, when the keyboard is on the USB bus but OpenRGB doesn't list it, `aula.py` restarts OpenRGB once and looks again. On Windows it can't check the bus, so restart OpenRGB yourself if the keyboard is reported as not found.
 - Six rows by 14 columns is all the resolution there is, so high-contrast video with large shapes reads best.

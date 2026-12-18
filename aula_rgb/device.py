@@ -1,12 +1,16 @@
 """Connecting to the OpenRGB SDK server and finding the keyboard."""
 import os
 import shutil
+import socket
 import subprocess
+import sys
 import time
 
 from openrgb import OpenRGBClient
 
 DEVICE = "AULA F75"
+KEYBOARD_USB_ID = ("258a", "010c")
+SDK_PORT = 6742
 
 # Windows process-creation flags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP.
 _WINDOWS_DETACH = 0x00000008 | 0x00000200
@@ -68,7 +72,7 @@ def connect(timeout=20.0):
 
 
 def find_device(client, wait=0.0):
-    """Return the keyboard, polling for up to `wait` seconds.
+    """Return the keyboard, or None if it is not listed after `wait` seconds.
 
     The SDK port opens before OpenRGB finishes detecting hardware, so right
     after a cold start the device list is empty for a few seconds.
@@ -79,17 +83,73 @@ def find_device(client, wait=0.0):
             if dev.name == DEVICE:
                 return dev
         if time.monotonic() >= deadline:
-            raise SystemExit(
-                f"{DEVICE} not found. RGB needs the USB cable. If you plugged it in "
-                "after OpenRGB started, restart OpenRGB: it does not rescan USB.")
+            return None
         time.sleep(1)
         client.update()
 
 
+def keyboard_on_usb():
+    """Whether the keyboard is on the USB bus: True or False on Linux, None elsewhere."""
+    base = "/sys/bus/usb/devices"
+    if not os.path.isdir(base):
+        return None
+    for entry in os.listdir(base):
+        try:
+            with open(f"{base}/{entry}/idVendor") as vendor, \
+                    open(f"{base}/{entry}/idProduct") as product:
+                if (vendor.read().strip(), product.read().strip()) == KEYBOARD_USB_ID:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def stop_openrgb(timeout=5.0):
+    """Kill OpenRGB and wait for its SDK port to close. True once it is gone."""
+    if os.name == "nt":
+        cmd = ["taskkill", "/F", "/IM", "OpenRGB.exe"]
+    else:
+        cmd = ["pkill", "-x", "openrgb"]
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            socket.create_connection(("127.0.0.1", SDK_PORT), timeout=0.5).close()
+        except OSError:
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def open_keyboard(started_wait=30.0, running_wait=3.0):
-    """Connect and return the keyboard, waiting longer if we just started OpenRGB."""
+    """Connect and return the keyboard, waiting longer if we just started OpenRGB.
+
+    OpenRGB never rescans USB, so an instance that started while the keyboard
+    was unplugged or on Bluetooth stays blind to it. If the keyboard is on the
+    bus but OpenRGB does not list it, restart OpenRGB once and look again.
+    """
     client, started = connect()
-    return find_device(client, started_wait if started else running_wait)
+    dev = find_device(client, started_wait if started else running_wait)
+    restarted = False
+    if dev is None and not started and keyboard_on_usb() and stop_openrgb():
+        print("OpenRGB started before the keyboard was on USB; restarting it.",
+              file=sys.stderr)
+        client, _ = connect()
+        dev = find_device(client, started_wait)
+        restarted = True
+    if dev is None:
+        if restarted:
+            raise SystemExit(
+                f"OpenRGB was restarted but still does not list {DEVICE}. Check that "
+                "its udev rules are installed and that you can open the keyboard's "
+                "hidraw device.")
+        raise SystemExit(
+            f"{DEVICE} not found. RGB needs the USB cable. If you plugged it in "
+            "after OpenRGB started, restart OpenRGB: it does not rescan USB.")
+    return dev
 
 
 def led_names(dev):
