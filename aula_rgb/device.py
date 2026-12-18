@@ -104,6 +104,33 @@ def keyboard_on_usb():
     return False
 
 
+def holds_dead_hidraw(proc="/proc"):
+    """Whether a running OpenRGB has a hidraw device open that was unplugged.
+
+    After a replug the kernel hands the keyboard a new /dev/hidrawN, but OpenRGB
+    keeps writing to the old node, and those writes fail without any error.
+    Linux only: reads /proc, so it returns False where that doesn't exist.
+    """
+    try:
+        entries = os.listdir(proc)
+    except OSError:
+        return False
+    for pid in entries:
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"{proc}/{pid}/comm") as f:
+                if f.read().strip() != "openrgb":
+                    continue
+            for fd in os.listdir(f"{proc}/{pid}/fd"):
+                target = os.readlink(f"{proc}/{pid}/fd/{fd}")
+                if target.startswith("/dev/hidraw") and target.endswith(" (deleted)"):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def stop_openrgb(timeout=5.0):
     """Kill OpenRGB and wait for its SDK port to close. True once it is gone."""
     if os.name == "nt":
@@ -128,15 +155,17 @@ def open_keyboard(started_wait=30.0, running_wait=3.0):
     """Connect and return the keyboard, waiting longer if we just started OpenRGB.
 
     OpenRGB never rescans USB, so an instance that started while the keyboard
-    was unplugged or on Bluetooth stays blind to it. If the keyboard is on the
-    bus but OpenRGB does not list it, restart OpenRGB once and look again.
+    was unplugged or on Bluetooth stays blind to it, and one that was running
+    when the keyboard was replugged writes to a dead handle. In either case
+    restart OpenRGB once and look again.
     """
     client, started = connect()
     dev = find_device(client, started_wait if started else running_wait)
     restarted = False
-    if dev is None and not started and keyboard_on_usb() and stop_openrgb():
-        print("OpenRGB started before the keyboard was on USB; restarting it.",
-              file=sys.stderr)
+    stale = keyboard_on_usb() if dev is None else holds_dead_hidraw()
+    if stale and not started and stop_openrgb():
+        print("OpenRGB lost track of the keyboard (started before it was on USB, "
+              "or it was replugged); restarting it.", file=sys.stderr)
         client, _ = connect()
         dev = find_device(client, started_wait)
         restarted = True
